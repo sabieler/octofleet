@@ -6,6 +6,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+import rbac_rules
 from auth import (
     CurrentUser,
     LoginRequest,
@@ -210,9 +211,10 @@ async def list_users(user: CurrentUser = Depends(require_user_permission("users:
         } for u in users]}
 
 @users_router.post("", response_model=UserResponse)
-async def create_user(data: UserCreate, user: CurrentUser = Depends(require_user_permission("users:write")), db: asyncpg.Pool = Depends(get_db)):
+async def create_user(data: UserCreate, request: Request, user: CurrentUser = Depends(require_user_permission("users:write")),
+                      db: asyncpg.Pool = Depends(get_db)):
     """Create new user"""
-    async with db.acquire() as conn:
+    async with db.acquire() as conn, conn.transaction():
         existing = await conn.fetchval("SELECT 1 FROM users WHERE username = $1", data.username)
         if existing: raise HTTPException(status_code=400, detail="Username already exists")
         await validate_password(conn, data.password, data.username)
@@ -220,6 +222,9 @@ async def create_user(data: UserCreate, user: CurrentUser = Depends(require_user
             INSERT INTO users (username, email, password_hash, display_name) VALUES ($1, $2, $3, $4)
             RETURNING id, username, email, display_name, is_active, is_superuser, created_at
         """, data.username, data.email, hash_password(data.password), data.display_name or data.username)
+        await rbac_rules.audit(conn, user, "user.created", "user", new_user["id"], {"before": None, "after": {
+            "username": new_user["username"], "email": new_user["email"], "display_name": new_user["display_name"]}},
+            request)
         return UserResponse(
             id=str(new_user["id"]), username=new_user["username"], email=new_user["email"],
             display_name=new_user["display_name"], is_active=new_user["is_active"],
@@ -260,12 +265,15 @@ async def reset_user_password(user_id: UUID, data: ResetPasswordRequest,
     return {"status": "password_reset"}
 
 @users_router.put("/{user_id}")
-async def update_user(user_id: str, data: UserUpdate, user: CurrentUser = Depends(require_user_permission("users:write")), db: asyncpg.Pool = Depends(get_db)):
+async def update_user(user_id: str, data: UserUpdate, request: Request,
+                      user: CurrentUser = Depends(require_user_permission("users:write")), db: asyncpg.Pool = Depends(get_db)):
     """Update user"""
-    async with db.acquire() as conn:
-        await assert_manageable_user(conn, UUID(user_id), user)
+    target = rbac_rules.parse_uuid(user_id, "user_id")
+    async with db.acquire() as conn, conn.transaction():
+        await assert_manageable_user(conn, target, user)
+        old = await conn.fetchrow("SELECT email, display_name, is_active FROM users WHERE id = $1 FOR UPDATE", target)
         updates = []
-        params = [UUID(user_id)]
+        params = [target]
         param_idx = 2
         if data.email is not None:
             updates.append(f"email = ${param_idx}"); params.append(data.email); param_idx += 1
@@ -277,15 +285,25 @@ async def update_user(user_id: str, data: UserUpdate, user: CurrentUser = Depend
         if not updates: raise HTTPException(status_code=400, detail="No updates provided")
         updates.append("updated_at = NOW()")
         await conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = $1", *params)
+        changed = {k: v for k, v in data.dict(exclude_none=True).items() if old[k] != v}
+        if changed:
+            await rbac_rules.audit(conn, user, "user.updated", "user", target, {
+                "before": {k: old[k] for k in changed}, "after": changed}, request)
         return {"status": "updated"}
 
 @users_router.delete("/{user_id}")
-async def delete_user(user_id: str, user: CurrentUser = Depends(require_user_permission("users:write")), db: asyncpg.Pool = Depends(get_db)):
+async def delete_user(user_id: str, request: Request, user: CurrentUser = Depends(require_user_permission("users:write")),
+                      db: asyncpg.Pool = Depends(get_db)):
     """Delete user"""
-    if user_id == user.id: raise HTTPException(status_code=400, detail="Cannot delete yourself")
-    async with db.acquire() as conn:
-        await assert_manageable_user(conn, UUID(user_id), user)
-        await conn.execute("DELETE FROM users WHERE id = $1", UUID(user_id))
+    target = rbac_rules.parse_uuid(user_id, "user_id")
+    if str(target) == user.id: raise HTTPException(status_code=400, detail="Cannot delete yourself")
+    async with db.acquire() as conn, conn.transaction():
+        await assert_manageable_user(conn, target, user)
+        old = await conn.fetchrow("SELECT username, email, is_active FROM users WHERE id = $1", target)
+        roles = await rbac_rules.user_roles(conn, target)
+        await conn.execute("DELETE FROM users WHERE id = $1", target)
+        await rbac_rules.audit(conn, user, "user.deleted", "user", target, {
+            "before": {**dict(old), "roles": roles}, "after": None}, request)
         return {"status": "deleted"}
 
 
@@ -297,7 +315,9 @@ async def get_my_permissions(user: CurrentUser = Depends(require_auth), db: asyn
         return {"permissions": ["*"], "roles": ["admin"]}
 
     if user.id == "system":
-        return {"permissions": ["*"], "roles": ["admin"]}
+        # the shared agent key: the agent's permissions, never an administrator's
+        from dependencies import _permissions_for_scopes
+        return {"permissions": sorted(_permissions_for_scopes(["agent"])), "roles": []}
 
     async with db.acquire() as conn:
         roles = await conn.fetch(

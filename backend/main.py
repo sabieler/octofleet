@@ -79,6 +79,7 @@ import node_reboot
 import node_removal
 import password_policy
 import pending_registration
+import rbac_rules
 import remediation
 import retention
 import vulnerability
@@ -86,7 +87,6 @@ import vulnerability_cache
 from agent_monitor import monitor as agent_monitor
 from alert_notify import send_discord_webhook
 from auth import (
-    ROLE_PERMISSIONS,
     APIKeyCreate,
     CurrentUser,
     RoleCreate,
@@ -1741,28 +1741,34 @@ async def get_gateway_logs(
 async def assign_role(
     user_id: str,
     role_name: str,
-    user: CurrentUser = Depends(require_user_permission("users:write"))
+    user: CurrentUser = Depends(require_user_permission("users:write")),
+    request: Request = None
 ):
-    """Assign role to user"""
-    async with db_pool.acquire() as conn:
+    """Assign role to user (only a role whose permissions are all the caller's own)"""
+    target = rbac_rules.parse_uuid(user_id, "user_id")
+    async with db_pool.acquire() as conn, conn.transaction():
         role = await conn.fetchrow("SELECT id, permissions FROM roles WHERE name = $1", role_name)
         if not role:
             raise not_found("Role", role_name)
-        await assert_manageable_user(conn, UUID(user_id), user)
+        await assert_manageable_user(conn, target, user)
         role_permissions = get_permissions_for_roles(
             [role_name], {role_name: list(role["permissions"])} if role["permissions"] else None
         )
         if not all(user.has_permission(permission) for permission in role_permissions):
             raise HTTPException(status_code=403, detail="Cannot assign a role with greater permissions")
-        
+        before = await rbac_rules.user_roles(conn, target)
         await conn.execute(
             """INSERT INTO user_roles (user_id, role_id, assigned_by)
                VALUES ($1, $2, $3)
                ON CONFLICT DO NOTHING""",
-            UUID(user_id),
+            target,
             role["id"],
-            UUID(user.id) if user.id != "system" else None
+            rbac_rules.actor_id(user)
         )
+        after = await rbac_rules.user_roles(conn, target)
+        if after != before:
+            await rbac_rules.audit(conn, user, "user.role_assigned", "user", target,
+                                   {"role": role_name, "before": {"roles": before}, "after": {"roles": after}}, request)
         return {"status": "role assigned"}
 
 
@@ -1770,20 +1776,28 @@ async def assign_role(
 async def remove_role(
     user_id: str,
     role_name: str,
-    user: CurrentUser = Depends(require_user_permission("users:write"))
+    user: CurrentUser = Depends(require_user_permission("users:write")),
+    request: Request = None
 ):
-    """Remove role from user"""
-    async with db_pool.acquire() as conn:
+    """Remove role from user; the user's sessions end, so the permissions are gone at once"""
+    target = rbac_rules.parse_uuid(user_id, "user_id")
+    async with db_pool.acquire() as conn, conn.transaction():
         role = await conn.fetchrow("SELECT id FROM roles WHERE name = $1", role_name)
         if not role:
             raise not_found("Role", role_name)
-        await assert_manageable_user(conn, UUID(user_id), user)
-        
-        await conn.execute(
-            "DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2",
-            UUID(user_id),
+        await assert_manageable_user(conn, target, user)
+        before = await rbac_rules.user_roles(conn, target)
+        removed = await conn.fetchval(
+            "DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2 RETURNING user_id",
+            target,
             role["id"]
         )
+        if removed:
+            # the access token carries the role's permissions for up to 24 hours
+            await rbac_rules.revoke_sessions(conn, [target])
+            await rbac_rules.audit(conn, user, "user.role_removed", "user", target, {
+                "role": role_name, "before": {"roles": before},
+                "after": {"roles": await rbac_rules.user_roles(conn, target)}, "sessions_revoked": 1}, request)
         return {"status": "role removed"}
 
 
@@ -1814,20 +1828,27 @@ async def list_roles(user: CurrentUser = Depends(require_user_permission("users:
 @app.post("/api/v1/roles")
 async def create_role(
     data: RoleCreate,
-    user: CurrentUser = Depends(require_user_permission("roles:write"))
+    user: CurrentUser = Depends(require_user_permission("roles:write")),
+    request: Request = None
 ):
     """Create custom role"""
-    if data.name in ROLE_PERMISSIONS or not all(user.has_permission(p) for p in data.permissions):
+    name = rbac_rules.check_role_name(data.name)
+    permissions = list(dict.fromkeys(data.permissions))
+    if not all(user.has_permission(p) for p in permissions):
         raise HTTPException(status_code=403, detail="Cannot create a role with greater permissions")
-    async with db_pool.acquire() as conn:
+    async with db_pool.acquire() as conn, conn.transaction():
+        if await conn.fetchval("SELECT 1 FROM roles WHERE name = $1", name):
+            raise HTTPException(status_code=409, detail="A role with this name exists")
         role = await conn.fetchrow(
             """INSERT INTO roles (name, description, permissions, is_system)
                VALUES ($1, $2, $3, false)
                RETURNING id, name, description, permissions, is_system, created_at""",
-            data.name,
+            name,
             data.description,
-            data.permissions
+            permissions
         )
+        await rbac_rules.audit(conn, user, "role.created", "role", role["id"], {"before": None, "after": {
+            "name": name, "description": data.description, "permissions": permissions}}, request)
         return {
             "id": str(role["id"]),
             "name": role["name"],
@@ -1841,13 +1862,15 @@ async def create_role(
 @app.delete("/api/v1/roles/{role_id}")
 async def delete_role(
     role_id: str,
-    user: CurrentUser = Depends(require_user_permission("roles:write"))
+    user: CurrentUser = Depends(require_user_permission("roles:write")),
+    request: Request = None
 ):
-    """Delete custom role (not system roles)"""
-    async with db_pool.acquire() as conn:
+    """Delete custom role (not system roles); its users' sessions end, so its permissions are gone at once"""
+    rid = rbac_rules.parse_uuid(role_id, "role_id")
+    async with db_pool.acquire() as conn, conn.transaction():
         role = await conn.fetchrow(
-            "SELECT name, permissions, is_system FROM roles WHERE id = $1",
-            UUID(role_id)
+            "SELECT name, description, permissions, is_system FROM roles WHERE id = $1",
+            rid
         )
         if not role:
             raise not_found("Role", role_id)
@@ -1858,9 +1881,15 @@ async def delete_role(
         )
         if not all(user.has_permission(permission) for permission in role_permissions):
             raise HTTPException(status_code=403, detail="Cannot delete a role with greater permissions")
-        
-        await conn.execute("DELETE FROM roles WHERE id = $1", UUID(role_id))
-        return {"status": "deleted"}
+        holders = await rbac_rules.role_holders(conn, rid)
+        if await rbac_rules.scopes_exist(conn):
+            await conn.execute("DELETE FROM role_scopes WHERE role_id = $1", rid)
+        await conn.execute("DELETE FROM roles WHERE id = $1", rid)
+        revoked = await rbac_rules.revoke_sessions(conn, holders)
+        await rbac_rules.audit(conn, user, "role.deleted", "role", rid, {"before": {
+            "name": role["name"], "description": role["description"], "permissions": list(role["permissions"] or []),
+            "users": len(holders)}, "after": None, "sessions_revoked": revoked}, request)
+        return {"status": "deleted", "sessions_revoked": revoked}
 
 
 # --- Initial Admin Setup ---

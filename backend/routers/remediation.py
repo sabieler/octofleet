@@ -191,7 +191,7 @@ async def check_maintenance_window(_: str = Depends(verify_api_key)):
     return {"in_maintenance_window": in_window}
 
 
-@router.get("/api/v1/remediation/jobs", dependencies=[Depends(require_permission("jobs:read"))])
+@router.get("/api/v1/remediation/jobs", dependencies=[Depends(require_user_permission("jobs:read"))])
 async def list_remediation_jobs(
     status: Optional[str] = None,
     node_id: Optional[UUID] = None,
@@ -203,7 +203,7 @@ async def list_remediation_jobs(
     return {"jobs": jobs}
 
 
-@router.get("/api/v1/remediation/jobs/{job_id}", dependencies=[Depends(require_permission("jobs:read"))])
+@router.get("/api/v1/remediation/jobs/{job_id}", dependencies=[Depends(require_user_permission("jobs:read"))])
 async def get_remediation_job_by_id(
     job_id: int,
     _: str = Depends(verify_api_key)

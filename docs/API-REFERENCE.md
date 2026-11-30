@@ -50,11 +50,11 @@ To obtain a JWT token, use the login endpoint. API keys are configured via envir
 | PUT | `/api/v1/users/{user_id}` | JWT | Update user |
 | POST | `/api/v1/users/{user_id}/password` | JWT (`users:write`) | Reset a user's password (`new_password`, `must_change_password`); revokes the user's sessions |
 | DELETE | `/api/v1/users/{user_id}` | JWT | Delete user |
-| POST | `/api/v1/users/{user_id}/roles/{role_name}` | API Key | Assign role to user |
-| DELETE | `/api/v1/users/{user_id}/roles/{role_name}` | API Key | Remove role from user |
-| GET | `/api/v1/roles` | API Key | List roles |
-| POST | `/api/v1/roles` | API Key | Create role |
-| DELETE | `/api/v1/roles/{role_id}` | API Key | Delete role |
+| POST | `/api/v1/users/{user_id}/roles/{role_name}` | User: `users:write` | Assign role to user (only a role whose permissions are all the caller's own; audited) |
+| DELETE | `/api/v1/users/{user_id}/roles/{role_name}` | User: `users:write` | Remove role from user; ends the user's sessions so the permissions are gone at once (audited) |
+| GET | `/api/v1/roles` | User: `users:read` | List roles |
+| POST | `/api/v1/roles` | User: `roles:write` | Create role (permissions within the caller's own, not a built-in name, 1-50 characters; 409 for a name in use; audited). `PUT /api/v1/roles/{role_id}` changes name, description or permissions under the same rules - also for the permissions the role had - and ends the sessions of its users when a permission is taken away (`sessions_revoked`) |
+| DELETE | `/api/v1/roles/{role_id}` | User: `roles:write` | Delete role; ends its users' sessions (audited). Group-scoped roles (`POST/DELETE /api/v1/roles/{role_id}/scopes`) answer 501, see [PERMISSIONS.md](PERMISSIONS.md#group-scoped-roles) |
 | GET | `/api/v1/api-keys` | API Key | List API keys |
 | POST | `/api/v1/api-keys` | API Key | Create API key |
 | DELETE | `/api/v1/api-keys/{key_id}` | API Key | Soft-delete API key |
@@ -299,7 +299,7 @@ to the CVE. `scan.last_completed_scan` is the last finished scan the answer is b
 | GET | `/api/v1/remediation/packages` | API Key | Remediation packages (fix packages; `winget_id`: winget package ID for the default winget command, see [REMEDIATION.md](REMEDIATION.md)) |
 | POST | `/api/v1/remediation/scan` | JWT (`jobs:create`) | Create remediation jobs: one per node and update, with all CVEs it closes (`details[].cves`); `cves_added`: CVEs added to jobs that still wait |
 | POST | `/api/v1/remediation/fix/{vulnerability_id}` | JWT (`jobs:execute`) | One-click fix: one approved job for the application version on the node, with all its CVEs |
-| GET | `/api/v1/remediation/jobs` | API Key | List remediation jobs (`cve_ids`: the CVEs the update closes, `cve_id`: the most severe one; `architecture`: `x86` for 32-bit installations) |
+| GET | `/api/v1/remediation/jobs` | User: `jobs:read` | List remediation jobs (`cve_ids`: the CVEs the update closes, `cve_id`: the most severe one; `architecture`: `x86` for 32-bit installations) |
 | POST | `/api/v1/remediation/jobs/approve` | JWT (`jobs:execute`) | Approve remediation jobs |
 | GET | `/api/v1/remediation/jobs/pending/{node_id}` | Agent key (`jobs:poll`) | Agent poll: approved jobs with `fixCommand`, `cveId` and `cveIds` |
 

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **[docs/PERMISSIONS.md](docs/PERMISSIONS.md):** who calls the API with what, the checks, the routes open by design and why, how roles work, and a table of every route with its check (generated from the app).
+
+### Security
+- **Role managers cannot hand out more than they have.** `PUT /roles/{id}` checked nothing beyond `roles:write`: a role manager could set `*` on a role they hold, give it any permission, rename it to a built-in name or edit a role with more permissions than their own. It now follows the rules of creating, assigning and deleting a role: every permission the role grants before and after the change must be the caller's own, built-in names are refused, a name in use is 409. Assigning a group-scoped role follows them too.
+- **A permission taken away takes effect at once.** The access token carries the permissions for up to 24 hours, so a user kept a removed role's permissions until it expired. Removing a role from a user, deleting a role or taking a permission from one now ends the affected users' sessions; adding one keeps them.
+- **Role and user changes are audited.** Creating, changing and deleting roles and users, and assigning and removing roles, were not in the audit log (only changes of a role's description and permissions, without the old values). They now are, with who made the change and the values before and after.
+- **Remediation jobs are no longer readable with the shared agent key.** `GET /remediation/jobs` and `GET /remediation/jobs/{id}` (all remediation jobs of the fleet) accepted the agent key, which every managed machine stores; the agents use only the pending and result routes. They now need a user with `jobs:read`. `GET /auth/permissions` called with the agent key answered `*`; it now lists the agent's permissions.
+- **The UI hides what the user cannot do.** Jobs, groups and tags, packages, the repository, deployments (also SQL Server), alerts, patches, users and roles, and API keys showed their create, edit, delete, run and cancel buttons to every user who could open the page (e.g. the viewer role), which then failed with 403.
+
+### Fixed
+- **Group-scoped roles answered 500.** Their table was never created and nothing enforced a scope; assigning or removing one is now refused with 501 and the list is empty, see [docs/PERMISSIONS.md](docs/PERMISSIONS.md#group-scoped-roles). Bad role and user IDs are 400 instead of 500.
+
 ## [0.9.0] - 2026-11-30
 
 ### Added

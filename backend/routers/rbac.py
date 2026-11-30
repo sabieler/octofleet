@@ -3,15 +3,16 @@ E36 Phase 1 - RBAC management endpoints:
   - Role CRUD (enhanced), scoped role assignments, audit log
 """
 from typing import List, Optional
-from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+import rbac_rules
 from audit_query import fetch_audit_log
 from auth import CurrentUser, require_permission, require_user_permission
-from dependencies import get_db, log_audit, verify_api_key
+from dependencies import get_db, verify_api_key
+from routers.auth import assert_manageable_user
 
 router = APIRouter(
     prefix="/api/v1",
@@ -70,12 +71,12 @@ async def get_role(role_id: str, db: asyncpg.Pool = Depends(get_db)):
     async with db.acquire() as conn:
         role = await conn.fetchrow(
             "SELECT id, name, description, permissions, is_system, created_at FROM roles WHERE id = $1",
-            UUID(role_id),
+            rbac_rules.parse_uuid(role_id, "role_id"),
         )
         if not role:
             raise HTTPException(404, "Role not found")
         user_count = await conn.fetchval(
-            "SELECT count(*) FROM user_roles WHERE role_id = $1", UUID(role_id)
+            "SELECT count(*) FROM user_roles WHERE role_id = $1", rbac_rules.parse_uuid(role_id, "role_id")
         )
         return {
             "id": str(role["id"]),
@@ -93,31 +94,46 @@ async def update_role(
     role_id: str,
     data: RoleUpdate,
     request: Request,
-    user: CurrentUser = Depends(require_permission("roles:write")),
+    user: CurrentUser = Depends(require_user_permission("roles:write")),
     db: asyncpg.Pool = Depends(get_db),
 ):
-    """Update a custom role (not system roles)."""
-    async with db.acquire() as conn:
-        role = await conn.fetchrow("SELECT is_system FROM roles WHERE id = $1", UUID(role_id))
+    """Update a custom role (not system roles). The role's permissions before and after must be the
+    caller's own (no one grants more than they have, or edits a role that has more); a permission
+    taken away ends the sessions of the role's users, so it takes effect at once."""
+    rid = rbac_rules.parse_uuid(role_id, "role_id")
+    async with db.acquire() as conn, conn.transaction():
+        role = await conn.fetchrow(
+            "SELECT name, description, permissions, is_system FROM roles WHERE id = $1 FOR UPDATE", rid)
         if not role:
             raise HTTPException(404, "Role not found")
         if role["is_system"]:
             raise HTTPException(400, "Cannot modify system roles")
-        updates, params, idx = [], [UUID(role_id)], 2
+        before = {"name": role["name"], "description": role["description"],
+                  "permissions": list(role["permissions"] or [])}
+        after = dict(before)
         if data.name is not None:
-            updates.append(f"name = ${idx}"); params.append(data.name); idx += 1
+            after["name"] = rbac_rules.check_role_name(data.name)
         if data.description is not None:
-            updates.append(f"description = ${idx}"); params.append(data.description); idx += 1
+            after["description"] = data.description
         if data.permissions is not None:
-            updates.append(f"permissions = ${idx}"); params.append(data.permissions); idx += 1
-        if not updates:
+            after["permissions"] = list(dict.fromkeys(data.permissions))
+        if after == before:
             raise HTTPException(400, "No updates")
-        await conn.execute(f"UPDATE roles SET {', '.join(updates)} WHERE id = $1", *params)
-        await log_audit(conn, UUID(user.id) if user.id != "system" else None,
-                        "role.updated", "role", role_id,
-                        {"changes": data.dict(exclude_none=True)},
-                        request.client.host if request.client else None)
-        return {"status": "updated"}
+        rbac_rules.require_within(user, rbac_rules.effective_permissions(before["name"], before["permissions"]),
+                                  "Cannot modify a role with greater permissions")
+        rbac_rules.require_within(user, rbac_rules.effective_permissions(after["name"], after["permissions"]),
+                                  "Cannot give a role greater permissions than your own")
+        if after["name"] != before["name"] and await conn.fetchval(
+                "SELECT 1 FROM roles WHERE name = $1 AND id <> $2", after["name"], rid):
+            raise HTTPException(409, "A role with this name exists")
+        await conn.execute("UPDATE roles SET name = $2, description = $3, permissions = $4 WHERE id = $1",
+                           rid, after["name"], after["description"], after["permissions"])
+        lost = set(rbac_rules.effective_permissions(before["name"], before["permissions"])) - \
+            set(rbac_rules.effective_permissions(after["name"], after["permissions"]))
+        revoked = await rbac_rules.revoke_sessions(conn, await rbac_rules.role_holders(conn, rid)) if lost else 0
+        await rbac_rules.audit(conn, user, "role.updated", "role", rid,
+                               {"before": before, "after": after, "sessions_revoked": revoked}, request)
+        return {"status": "updated", "sessions_revoked": revoked}
 
 
 @router.get("/roles/{role_id}/users", dependencies=[Depends(require_user_permission("users:read"))])
@@ -128,7 +144,7 @@ async def list_role_users(role_id: str, db: asyncpg.Pool = Depends(get_db)):
             """SELECT u.id, u.username, u.display_name, u.email, ur.assigned_at
                FROM users u JOIN user_roles ur ON u.id = ur.user_id
                WHERE ur.role_id = $1 ORDER BY ur.assigned_at DESC""",
-            UUID(role_id),
+            rbac_rules.parse_uuid(role_id, "role_id"),
         )
         return {"users": [{
             "id": str(r["id"]), "username": r["username"],
@@ -144,25 +160,36 @@ async def create_scope(
     role_id: str,
     data: ScopeCreate,
     request: Request,
-    user: CurrentUser = Depends(require_permission("roles:write")),
+    user: CurrentUser = Depends(require_user_permission("roles:write")),
     db: asyncpg.Pool = Depends(get_db),
 ):
-    """Assign a scoped role to a user."""
+    """Assign a group-scoped role to a user - with the same limits as a role assignment: the role's
+    permissions must be the caller's own, and only a superuser may change an administrator account."""
+    rid = rbac_rules.parse_uuid(role_id, "role_id")
+    target = rbac_rules.parse_uuid(data.user_id, "user_id")
+    group = rbac_rules.parse_uuid(data.group_id, "group_id") if data.group_id else None
     async with db.acquire() as conn:
+        if not await rbac_rules.scopes_exist(conn):
+            raise HTTPException(501, rbac_rules.SCOPES_MISSING)
+        role = await conn.fetchrow("SELECT name, permissions FROM roles WHERE id = $1", rid)
+        if not role:
+            raise HTTPException(404, "Role not found")
+        rbac_rules.require_within(user, rbac_rules.effective_permissions(role["name"], role["permissions"]),
+                                  "Cannot assign a role with greater permissions")
+        await assert_manageable_user(conn, target, user)
+        if group and not await conn.fetchval("SELECT 1 FROM groups WHERE id = $1", group):
+            raise HTTPException(400, "group_id: unknown group")
         try:
             row = await conn.fetchrow(
                 """INSERT INTO role_scopes (user_id, role_id, group_id, created_by)
                    VALUES ($1, $2, $3, $4) RETURNING id""",
-                UUID(data.user_id), UUID(role_id),
-                UUID(data.group_id) if data.group_id else None,
-                UUID(user.id) if user.id != "system" else None,
+                target, rid, group, rbac_rules.actor_id(user),
             )
         except asyncpg.UniqueViolationError:
             raise HTTPException(409, "Scope already exists")
-        await log_audit(conn, UUID(user.id) if user.id != "system" else None,
-                        "scope.created", "role_scope", str(row["id"]),
-                        {"role_id": role_id, "target_user": data.user_id, "group_id": data.group_id},
-                        request.client.host if request.client else None)
+        await rbac_rules.audit(conn, user, "scope.created", "role_scope", row["id"], {
+            "before": None, "after": {"role_id": str(rid), "role": role["name"], "user_id": str(target),
+                                      "group_id": str(group) if group else None}}, request)
         return {"id": str(row["id"]), "status": "created"}
 
 
@@ -171,26 +198,33 @@ async def delete_scope(
     role_id: str,
     scope_id: str,
     request: Request,
-    user: CurrentUser = Depends(require_permission("roles:write")),
+    user: CurrentUser = Depends(require_user_permission("roles:write")),
     db: asyncpg.Pool = Depends(get_db),
 ):
     """Remove a scoped role assignment."""
+    rid = rbac_rules.parse_uuid(role_id, "role_id")
+    sid = rbac_rules.parse_uuid(scope_id, "scope_id")
     async with db.acquire() as conn:
-        deleted = await conn.execute(
-            "DELETE FROM role_scopes WHERE id = $1 AND role_id = $2", UUID(scope_id), UUID(role_id)
-        )
-        if deleted == "DELETE 0":
+        if not await rbac_rules.scopes_exist(conn):
+            raise HTTPException(501, rbac_rules.SCOPES_MISSING)
+        removed = await conn.fetchrow(
+            "DELETE FROM role_scopes WHERE id = $1 AND role_id = $2 RETURNING user_id, group_id", sid, rid)
+        if not removed:
             raise HTTPException(404, "Scope not found")
-        await log_audit(conn, UUID(user.id) if user.id != "system" else None,
-                        "scope.deleted", "role_scope", scope_id, {"role_id": role_id},
-                        request.client.host if request.client else None)
+        await rbac_rules.audit(conn, user, "scope.deleted", "role_scope", sid, {
+            "before": {"role_id": str(rid), "user_id": str(removed["user_id"]),
+                       "group_id": str(removed["group_id"]) if removed["group_id"] else None},
+            "after": None}, request)
         return {"status": "deleted"}
 
 
 @router.get("/users/{user_id}/scopes", dependencies=[Depends(require_user_permission("users:read"))])
 async def list_user_scopes(user_id: str, db: asyncpg.Pool = Depends(get_db)):
     """List all scoped role assignments for a user."""
+    uid = rbac_rules.parse_uuid(user_id, "user_id")
     async with db.acquire() as conn:
+        if not await rbac_rules.scopes_exist(conn):
+            return {"scopes": []}
         rows = await conn.fetch(
             """SELECT rs.id, rs.role_id, r.name as role_name, rs.group_id,
                       g.name as group_name, rs.created_at
@@ -199,7 +233,7 @@ async def list_user_scopes(user_id: str, db: asyncpg.Pool = Depends(get_db)):
                LEFT JOIN groups g ON g.id = rs.group_id
                WHERE rs.user_id = $1
                ORDER BY rs.created_at DESC""",
-            UUID(user_id),
+            uid,
         )
         return {"scopes": [{
             "id": str(r["id"]),
