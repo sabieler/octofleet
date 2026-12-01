@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Configuration posture** (`/security/posture`): the node is chosen with the shared search picker (the server's node search; the page loaded the whole node list into a `<select>`) and kept in the URL (`?node=`); the drift is a table (severity, category, change, before, after) with one status line; the snapshot has line tabs with counts, its overview is fact groups (system, security settings with risky ones in red); emoji and badges are gone, texts in en/de/es.
 - **Audit** (`/audit`): the filter row and the table are no longer wrapped in cards, actions are coloured text instead of badges, empty and loading are one line.
 - **Fleet updates** (`/patches/updates`): the seven count tiles became line tabs with an icon and the count (the tab is the filter, as before in the URL; *Security* and *Search failed* turn red when they have nodes); no frame around the table, empty is one line.
+- **Linux approval rules** (`/patches/linux-rules`): the four totals are a fact group instead of tiles, the hints are one line with an icon instead of coloured boxes, the hourglass emoji is a spinner icon, actions, *expedite* and paused rings are coloured text instead of badges, the releases a list, the tables without frames.
 
 ## [0.9.1] - 2026-11-30
 
