@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Evidence and export** (`/security/evidence`): the shared table instead of boxes, texts in en/de/es. A new export is recorded for the logged-in user: the page sent the user name and the server stored whatever the request said as the creator and as the access audit's actor.
 - **Compliance** (`/compliance`): four tiles, cards and badges became sections: baselines, compliance and the last evaluation and the open drifts by severity as fact groups (with the 30-day trend below them), the baselines in the shared table with a small *Evaluate* per row; colours from the theme instead of fixed `dark:` greys.
 - **Configuration posture** (`/security/posture`): the node is chosen with the shared search picker (the server's node search; the page loaded the whole node list into a `<select>`) and kept in the URL (`?node=`); the drift is a table (severity, category, change, before, after) with one status line; the snapshot has line tabs with counts, its overview is fact groups (system, security settings with risky ones in red); emoji and badges are gone, texts in en/de/es.
+- **Audit** (`/audit`): the filter row and the table are no longer wrapped in cards, actions are coloured text instead of badges, empty and loading are one line.
 
 ## [0.9.1] - 2026-11-30
 
