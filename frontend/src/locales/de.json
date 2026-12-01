@@ -2558,7 +2558,8 @@
       "size_limit": "Größenlimit",
       "vulnerability_check": "Schwachstellenprüfung",
       "custom": "Eigene"
-    }
+    },
+    "requestFailed": "Die Anfrage ist fehlgeschlagen."
   },
   "sqlPage": {
     "eGProductionStandard2022": "z. B. Produktion Standard 2022",
