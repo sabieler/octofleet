@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Menu highlight.** The sidebar matched `startsWith(href)` without a path boundary, so *Reports* also marked *Repository* (`/repo`) and the Patch explorer also marked *Patches*. Entries now match whole path segments, only the most specific entry of the open group is marked, and the active link has `aria-current="page"`.
+
 ## [0.9.1] - 2026-11-30
 
 ### Security
