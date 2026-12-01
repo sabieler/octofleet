@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Light mode works.** The page always carried the `dark` class and a fixed dark body, and the header toggle only added `light`, so most pages kept a dark background under dark text. The theme is now a real choice - *Light*, *Dark* or *System* (follows the operating system while the page is open) - in the header's theme menu and on *Settings*, stored in the browser (`octofleet-theme`; the older `theme` key is taken over) and applied by a small script in `<head>` before the first paint, so a page never flashes in the other theme. Toasts follow the theme. The shell (header, sidebar, menus, command palette, dialogs, empty states, page headers) uses the theme tokens instead of fixed zinc colours. Pages that are not restyled yet still use fixed dark colours; for them the light theme turns the zinc scale around, shows white text on page backgrounds in the text colour and darkens light state colours, so they read as light pages (to be removed when every page uses the tokens).
 - **Chart tooltips are readable in both themes.** The Performance page used recharts' default tooltip (a white box with light text in dark mode), the node's Performance tab wrapped the oklch theme colours in `hsl()` (no background at all), and the OS chart, Patch explorer and Backup status had fixed dark tooltips that were unreadable in light mode. Every chart now uses one tooltip style from the theme tokens (`lib/chart-theme.ts`).
 
+### Changed
+- **Hardware** (`/hardware`) in the style guide's form: the fleet's numbers as fact groups (storage, CPU types, disks by health, disks by type) instead of four tiles, the issues as a table (the first 10, the rest folded), disks per host in the shared table, states as coloured text instead of badges; page margin and colours from the theme.
+
 ## [0.9.1] - 2026-11-30
 
 ### Security
