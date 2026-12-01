@@ -97,6 +97,7 @@ Agents push inventory data; the frontend reads it.
 |--------|------|------|-------------|
 | GET | `/api/v1/inventory/hardware/{node_id}` | - | Hardware inventory for node |
 | GET | `/api/v1/inventory/software/{node_id}` | - | Installed software |
+| GET | `/api/v1/software/compare` | User: `nodes:read` | Without `software_name`: the 50 applications on the most nodes (`topSoftware`). With it (a case-insensitive substring, `%`/`_` literal; empty 400): `totalNodes`, `totalRows`, `versions` (`[{version, nodes}]`, most nodes first) and one page of `results` (`limit` 1-1000, default 200; `offset` >= 0) |
 | GET | `/api/v1/inventory/hotfixes/{node_id}` | - | Installed Windows updates (`hotfixes`, from `Win32_QuickFixEngineering`) and the Windows Update history (`updateHistory`: up to 2000 entries, of the Defender signature updates only the newest) |
 | GET | `/api/v1/inventory/system/{node_id}` | - | System info (OS, hostname, etc.); `lastBootTime` without offset – the node's local time from Windows agents, UTC from Linux agents – with `uptimeHours` and `uptimeFormatted` as of the last inventory |
 | GET | `/api/v1/inventory/security/{node_id}` | - | Security status (firewall, AV, TPM, BitLocker, UAC, local admins; `appControl`, `appLocker`, `vbs` – see below; `audit`: `processCreation`, `commandLine` (true/false/null) and `processMonitorSource` (`audit4688`, `processTrace`, `wmi`, null)) |
