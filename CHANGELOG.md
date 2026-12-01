@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Maintenance windows** (`/settings/maintenance-windows`): the German-only page with clock emoji, boxes and a dark dialog became the shared table (time, days, state as coloured text, *Activate*/*Deactivate*, delete asks first), the shared dialog with day checkboxes and errors in place, a back link to Settings and one hint line; texts and weekday names in en/de/es.
 - **Security settings** (`/settings/security`): a back link in the theme's colours instead of a purple "← Settings", the password policy as a section, texts in en/de/es (English only before).
 - **Vulnerability matching** (`/settings/vulnerability-mappings`): the CPE mappings in the shared table (software, publisher, state as coloured text, CPE fields with *Save*/*Skip*) with the shared pager instead of one box per application, back link and page header, texts in en/de/es (English only before).
+- **Patch catalog entry** (`/patches/catalog?id=`): two boxes with badges became the page header, the update's facts (state, severity, category, release, approval) and the nodes in the shared table linking to their Updates tab; texts in en/de/es.
 
 ## [0.9.1] - 2026-11-30
 
