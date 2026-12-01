@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Vulnerability matching** (`/settings/vulnerability-mappings`): the CPE mappings in the shared table (software, publisher, state as coloured text, CPE fields with *Save*/*Skip*) with the shared pager instead of one box per application, back link and page header, texts in en/de/es (English only before).
 - **Patch catalog entry** (`/patches/catalog?id=`): two boxes with badges became the page header, the update's facts (state, severity, category, release, approval) and the nodes in the shared table linking to their Updates tab; texts in en/de/es.
 - **Compliance drift** (`/compliance/drift`): no card around the list, severities and states as coloured text instead of solid badges, small outline actions, the node links to its page, a back link and page header, the waive dialog in the theme's colours.
+- **Baseline** (`/compliance/baselines/<id>`): three tiles and cards with solid badges became a fact group (compliance, type, version, rules, assignments), sections for rules and evaluation history, states and severities as coloured text, nodes linking to their page, small outline actions.
 
 ## [0.9.1] - 2026-11-30
 
