@@ -69,6 +69,7 @@ import event_search
 import eventlog_store
 import eventlog_summary
 import job_failures
+import discovered_systems
 import job_types
 import json_columns
 import linux_rules
@@ -208,6 +209,7 @@ async def lifespan(app: FastAPI):
     async with db_pool.acquire() as conn:
         await eventlog_store.ensure_schema(conn)
     await pending_registration.ensure_schema(db_pool)
+    await discovered_systems.ensure_schema(db_pool)
     # the stored log level and access log (defaults: info, every request)
     await logging_config.load(db_pool)
     # Rebuilds nodes waiting for the vulnerability cache (on the first start: all of them)
@@ -3929,6 +3931,8 @@ async def update_discovered_system(
         params = [str(row["id"])]
         param_idx = 2
         
+        if "status" in data and data["status"] not in discovered_systems.STATUSES:
+            raise HTTPException(status_code=400, detail=f"status must be one of {list(discovered_systems.STATUSES)}")
         for field in ["status", "notes", "hostname"]:
             if field in data:
                 updates.append(f"{field} = ${param_idx}")
